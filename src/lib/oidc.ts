@@ -3,6 +3,23 @@
 
 import { UserManager, UserManagerSettings, User, WebStorageStateStore } from "oidc-client-ts";
 
+// Scopes requested during the authorization-code flow.
+//
+// The backend verifies the ACCESS token (src/lib/oidc-auth.ts), so the access token must be issued
+// for this application. With only the reserved OIDC scopes, Microsoft Entra ID issues an access
+// token addressed to Microsoft Graph — a different audience, and stamped with Entra's v1 issuer
+// (https://sts.windows.net/<tid>/) rather than the v2.0 issuer configured on the Company, so the
+// issuer-based company lookup misses and the request is rejected.
+//
+// Requesting a scope exposed by this app's own registration (e.g.
+// "api://<client-id>/access_as_user") makes Entra mint a v2.0 access token whose audience and
+// issuer both line up. Providers such as Cognito, Auth0 and Keycloak already return a
+// self-addressed access token, which is why the default preserves the previous behaviour.
+//
+// NEXT_PUBLIC_ because this runs in the browser; it is read at build time.
+const OIDC_SCOPES =
+  process.env.NEXT_PUBLIC_OIDC_SCOPES?.trim() || "openid profile email";
+
 // OIDC configuration for a company
 export interface OidcConfig {
   issuer: string;
@@ -29,7 +46,7 @@ export function createOidcSettings(config: OidcConfig): UserManagerSettings {
     redirect_uri: `${baseUrl}/login/callback`,
     post_logout_redirect_uri: `${baseUrl}/login`,
     response_type: "code", // Authorization Code flow
-    scope: "openid profile email",
+    scope: OIDC_SCOPES,
     // Single refresh authority: the Edge middleware (src/middleware.ts) renews the
     // OIDC access-token cookie from the refresh-token cookie. The frontend must NOT
     // run background silent renewal — two consumers of one (rotating) refresh token
