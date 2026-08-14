@@ -16,9 +16,16 @@ import { UserManager, UserManagerSettings, User, WebStorageStateStore } from "oi
 // issuer both line up. Providers such as Cognito, Auth0 and Keycloak already return a
 // self-addressed access token, which is why the default preserves the previous behaviour.
 //
-// NEXT_PUBLIC_ because this runs in the browser; it is read at build time.
-const OIDC_SCOPES =
+// NEXT_PUBLIC_ because this runs in the browser, which means the value is fixed at build time.
+// A "{clientId}" placeholder is substituted per sign-in from the Company's own OIDC config, so a
+// scope naming this app's API stays environment-independent and one image can be promoted across
+// environments that each have their own app registration.
+const OIDC_SCOPES_TEMPLATE =
   process.env.NEXT_PUBLIC_OIDC_SCOPES?.trim() || "openid profile email";
+
+export function resolveOidcScopes(clientId: string): string {
+  return OIDC_SCOPES_TEMPLATE.split("{clientId}").join(clientId);
+}
 
 // OIDC configuration for a company
 export interface OidcConfig {
@@ -46,7 +53,7 @@ export function createOidcSettings(config: OidcConfig): UserManagerSettings {
     redirect_uri: `${baseUrl}/login/callback`,
     post_logout_redirect_uri: `${baseUrl}/login`,
     response_type: "code", // Authorization Code flow
-    scope: OIDC_SCOPES,
+    scope: resolveOidcScopes(config.clientId),
     // Single refresh authority: the Edge middleware (src/middleware.ts) renews the
     // OIDC access-token cookie from the refresh-token cookie. The frontend must NOT
     // run background silent renewal — two consumers of one (rotating) refresh token

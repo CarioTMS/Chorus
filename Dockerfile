@@ -36,6 +36,13 @@ COPY package.json pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile || pnpm install
 
 COPY . .
+
+# NEXT_PUBLIC_* values are inlined into the client bundle by `next build`, so this has to be present
+# as a build argument rather than a runtime environment variable. Use the "{clientId}" placeholder
+# (see .env.example) to keep the resulting image environment-independent.
+ARG NEXT_PUBLIC_OIDC_SCOPES
+ENV NEXT_PUBLIC_OIDC_SCOPES=$NEXT_PUBLIC_OIDC_SCOPES
+
 RUN pnpm build
 
 # Dereference pnpm symlinks for PGlite packages (needed in production stage)

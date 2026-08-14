@@ -407,3 +407,40 @@ describe('getOidcDiscoveryDocument', () => {
     );
   });
 });
+
+// The backend verifies the ACCESS token, so it must be addressed to this application. Entra only
+// does that when a scope from the app's own registration is requested; the reserved scopes alone
+// yield a Microsoft Graph token with a different audience and a v1 issuer. The {clientId}
+// placeholder keeps such a scope environment-independent so one image can be promoted.
+describe('resolveOidcScopes', () => {
+  it('defaults to the reserved OIDC scopes when unset', async () => {
+    vi.resetModules();
+    delete process.env.NEXT_PUBLIC_OIDC_SCOPES;
+    const { resolveOidcScopes } = await import('../oidc');
+
+    expect(resolveOidcScopes('any-client-id')).toBe('openid profile email');
+  });
+
+  it('substitutes {clientId} with the company OIDC client id', async () => {
+    vi.resetModules();
+    process.env.NEXT_PUBLIC_OIDC_SCOPES =
+      'openid profile email api://{clientId}/access_as_user';
+    const { resolveOidcScopes } = await import('../oidc');
+
+    expect(resolveOidcScopes('4825ff83-6beb-4ee1-8f22-4e777b528589')).toBe(
+      'openid profile email api://4825ff83-6beb-4ee1-8f22-4e777b528589/access_as_user'
+    );
+
+    delete process.env.NEXT_PUBLIC_OIDC_SCOPES;
+  });
+
+  it('passes through a scope list that names no placeholder', async () => {
+    vi.resetModules();
+    process.env.NEXT_PUBLIC_OIDC_SCOPES = 'openid profile email offline_access';
+    const { resolveOidcScopes } = await import('../oidc');
+
+    expect(resolveOidcScopes('unused')).toBe('openid profile email offline_access');
+
+    delete process.env.NEXT_PUBLIC_OIDC_SCOPES;
+  });
+});
