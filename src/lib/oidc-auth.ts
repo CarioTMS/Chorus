@@ -1,24 +1,54 @@
 // src/lib/oidc-auth.ts
 // OIDC Access Token verification for backend API authentication
-// Uses Cognito JWKS to verify JWT tokens
+// Resolves each issuer's signing keys from its OIDC discovery document
 
 import { createRemoteJWKSet, jwtVerify, JWTPayload } from "jose";
 import { prisma } from "./prisma";
 import { UserAuthContext } from "@/types/auth";
 import logger from "@/lib/logger";
 
-// Cache for JWKS
+// Cache for JWKS, and for the discovered jwks_uri, both keyed by issuer
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+const jwksUriCache = new Map<string, string>();
+
+// Resolve an issuer's jwks_uri from its OIDC discovery document.
+//
+// This used to be built by appending "/.well-known/jwks.json" to the issuer, which is a
+// Cognito-specific convention and not part of OIDC Discovery. Providers are only required to
+// advertise jwks_uri in /.well-known/openid-configuration, and several do not serve the guessed
+// path at all — Microsoft Entra ID returns 404 for it and publishes its keys at
+// <tenant>/discovery/v2.0/keys instead, which made every Entra token fail verification.
+// Reading the discovery document works for Entra, Cognito, Auth0, Okta and Keycloak alike.
+async function resolveJwksUri(issuer: string): Promise<string> {
+  const cached = jwksUriCache.get(issuer);
+  if (cached) return cached;
+
+  const discoveryUrl = `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`;
+  const response = await fetch(discoveryUrl);
+  if (!response.ok) {
+    throw new Error(
+      `OIDC discovery failed for issuer ${issuer}: ${response.status} ${response.statusText}`
+    );
+  }
+
+  const document = (await response.json()) as { jwks_uri?: unknown };
+  const jwksUri = document.jwks_uri;
+  if (typeof jwksUri !== "string" || jwksUri.length === 0) {
+    throw new Error(`OIDC discovery document for issuer ${issuer} has no jwks_uri`);
+  }
+
+  jwksUriCache.set(issuer, jwksUri);
+  return jwksUri;
+}
 
 // Get JWKS for an issuer
-function getJwks(issuer: string) {
-  if (!jwksCache.has(issuer)) {
-    // Properly construct JWKS URL by appending to the issuer path
-    // (not using relative URL which would resolve from host root)
-    const jwksUrl = new URL(`${issuer.replace(/\/$/, '')}/.well-known/jwks.json`);
-    jwksCache.set(issuer, createRemoteJWKSet(jwksUrl));
-  }
-  return jwksCache.get(issuer)!;
+async function getJwks(issuer: string) {
+  const cached = jwksCache.get(issuer);
+  if (cached) return cached;
+
+  const jwks = createRemoteJWKSet(new URL(await resolveJwksUri(issuer)));
+  jwksCache.set(issuer, jwks);
+  return jwks;
 }
 
 // OIDC token payload
@@ -47,7 +77,7 @@ export async function verifyOidcAccessToken(
     if (!issuer) return null;
 
     // Get JWKS and verify the token
-    const jwks = getJwks(issuer);
+    const jwks = await getJwks(issuer);
     const { payload } = await jwtVerify(token, jwks, {
       issuer,
     });
@@ -121,7 +151,7 @@ export async function verifyOidcAccessTokenAllowExpired(
     const issuer = payloadJson.iss;
     if (!issuer) return null;
 
-    const jwks = getJwks(issuer);
+    const jwks = await getJwks(issuer);
     const { payload } = await jwtVerify(token, jwks, {
       issuer,
       // jose's clockTolerance stretches the exp check without weakening the signature

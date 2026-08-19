@@ -147,19 +147,60 @@ export function resolveClaudePath(deps = {}) {
 export const CHORUS_MCP_SERVER_NAME = "chorus";
 
 /**
- * Permission posture for the spawned headless Claude. Headless `claude -p`
- * auto-DENIES any tool that isn't pre-approved (there's no interactive prompt to
- * answer), so without one of these the woken agent can't call a single chorus_*
- * tool and exits having done nothing. Verified against Claude Code 2.1.177.
+ * Tools denied outright in "chorus" mode.
  *
- * - "chorus" (default): `--allowedTools "mcp__chorus__*"` — the woken agent may
- *   use Chorus MCP tools (comment, claim, report, status) but NOT Bash / file
- *   edits. Safe default: covers comment/assign/elaboration wakes out of the box,
- *   minimal blast radius.
- * - "yolo": `--dangerously-skip-permissions` — full autonomy (Bash, file writes,
- *   everything). Needed for real code-writing AI-DLC work. Dangerous: the woken
- *   agent gets a full shell under the daemon's key, with a prompt that embeds
- *   server-supplied strings. Use only in a trusted/sandboxed environment.
+ * `--allowedTools` is an AUTO-APPROVE list, not a restriction: naming the Chorus MCP tools there
+ * says "run these without asking", it does not deny anything else. This used to be adequate because
+ * headless `claude -p` auto-denied whatever was not pre-approved (as the previous comment here
+ * recorded, verified against Claude Code 2.1.177). That is no longer true — under 2.1.232 a woken
+ * agent in "chorus" mode ran Bash 25 times in a single dispatch: reading source with cat/grep/sed,
+ * running `git log`, calling `gh` with the operator's GitHub credentials, and curling external URLs.
+ *
+ * So the restriction is now stated explicitly instead of being inherited from harness defaults.
+ * This is a DENY LIST, which means it must be revisited whenever Claude Code gains a tool that can
+ * execute code, touch the filesystem, or reach the network.
+ */
+export const CHORUS_MODE_DENIED_TOOLS = [
+  // Direct execution, mutation and network.
+  "Bash",
+  "BashOutput",
+  "KillShell",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "WebFetch",
+  "WebSearch",
+  // Indirect execution. Each of these reaches the same capabilities by another route, so denying
+  // only the obvious tools above leaves the restriction porous:
+  //   Monitor      — takes a shell `command` string and runs it in the same environment as Bash.
+  //   Workflow     — spawns subagents whose tool sets resolve independently of this session's.
+  //   Task / Agent — same escape, one subagent at a time.
+  //   CronCreate   — schedules arbitrary prompts to run later, outside this session's restrictions.
+  //   Enter/ExitWorktree — mutate the filesystem despite Write and Edit being withheld.
+  //   SendMessage  — reaches other agents, which have their own tools.
+  "Monitor",
+  "Workflow",
+  "Task",
+  "Agent",
+  "CronCreate",
+  "CronDelete",
+  "EnterWorktree",
+  "ExitWorktree",
+  "SendMessage",
+];
+
+/**
+ * Permission posture for the spawned headless Claude. One of these is always required: without an
+ * allowlist entry the woken agent cannot call a single chorus_* tool and exits having done nothing.
+ *
+ * - "chorus" (default): `--allowedTools "mcp__chorus__*"` plus an explicit
+ *   `--disallowedTools` deny list — the woken agent may use Chorus MCP tools (comment, claim,
+ *   report, status) but not Bash, file edits or network fetches. Minimal blast radius, and enough
+ *   for comment/assign/elaboration wakes.
+ * - "yolo": `--dangerously-skip-permissions` — full autonomy (Bash, file writes, everything).
+ *   Needed for real code-writing AI-DLC work. Dangerous: the woken agent gets a full shell under
+ *   whatever credentials the daemon host carries, driven by a prompt that embeds server-supplied
+ *   strings. Use only in a trusted/sandboxed environment.
  * @typedef {"chorus"|"yolo"} PermissionMode
  */
 
@@ -176,8 +217,17 @@ export function buildArgs({ sessionId, isNew, mcpConfigPath, permissionMode = "c
   if (permissionMode === "yolo") {
     args.push("--dangerously-skip-permissions");
   } else {
-    // Default: allow only this daemon's Chorus MCP tools through, nothing else.
+    // --mcp-config MERGES with the operator's own MCP configuration unless this is passed. Without
+    // it a "restricted" agent inherits every MCP server on the host — in practice Slack, Teams,
+    // Outlook, monday.com and similar, all with outward-facing writes. Paired with Read access to a
+    // private repo that is an exfiltration path, and it defeats the point of the restricted mode.
+    // Not applied to yolo: that mode has Bash, so restricting MCP there buys nothing.
+    if (mcpConfigPath) args.push("--strict-mcp-config");
+    // Auto-approve this daemon's Chorus MCP tools, and explicitly deny the ones that could execute
+    // code, write files or reach the network. The deny list is what actually restricts the agent —
+    // --allowedTools alone only pre-approves, it does not exclude.
     args.push("--allowedTools", `mcp__${CHORUS_MCP_SERVER_NAME}__*`);
+    args.push("--disallowedTools", CHORUS_MODE_DENIED_TOOLS.join(" "));
   }
   return args;
 }

@@ -8,6 +8,7 @@ import {
   ClaudeSpawner,
   resolveClaudePath,
   buildArgs,
+  CHORUS_MODE_DENIED_TOOLS,
   parseNdjsonChunk,
   resolveSpawnCommand,
   isValidSessionId,
@@ -50,9 +51,12 @@ describe("buildArgs", () => {
       "sid-1",
       "--mcp-config",
       "/tmp/m.json",
-      // default permission mode: allow only Chorus MCP tools through
+      // default permission mode: only this MCP config, auto-approve Chorus tools, deny the rest
+      "--strict-mcp-config",
       "--allowedTools",
       "mcp__chorus__*",
+      "--disallowedTools",
+      CHORUS_MODE_DENIED_TOOLS.join(" "),
     ]);
     expect(args.join(" ")).not.toMatch(/prompt/i);
   });
@@ -552,5 +556,61 @@ describe("ClaudeSpawner stdin EPIPE resilience", () => {
     const result = await p;
     expect(result.exitCode).toBe(1); // resolved cleanly, no throw
     expect(warns.join("")).toMatch(/stdin error/i);
+  });
+});
+
+// --allowedTools is an AUTO-APPROVE list, not a restriction. "chorus" mode previously relied on
+// headless claude auto-denying everything unlisted; that stopped being true (Claude Code 2.1.232),
+// and a woken agent ran Bash 25 times — reading source, running git, using gh with the operator's
+// credentials, and curling external URLs. The deny list below is what actually restricts it.
+describe("chorus mode actually restricts the agent", () => {
+  it("passes an explicit --disallowedTools deny list", () => {
+    const args = buildArgs({ sessionId: "s", isNew: true });
+    const i = args.indexOf("--disallowedTools");
+    expect(i).toBeGreaterThan(-1);
+    expect(args[i + 1].split(" ")).toEqual(CHORUS_MODE_DENIED_TOOLS);
+  });
+
+  it("denies every tool that can execute code, write files, or reach the network", () => {
+    const args = buildArgs({ sessionId: "s", isNew: true });
+    const denied = args[args.indexOf("--disallowedTools") + 1].split(" ");
+    for (const tool of ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task",
+                        "Monitor", "Workflow", "CronCreate", "EnterWorktree", "SendMessage"]) {
+      expect(denied).toContain(tool);
+    }
+  });
+
+  it("does not deny the Chorus MCP tools it is supposed to use", () => {
+    const args = buildArgs({ sessionId: "s", isNew: true });
+    const denied = args[args.indexOf("--disallowedTools") + 1];
+    expect(denied).not.toMatch(/mcp__chorus__/);
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__chorus__*");
+  });
+
+  it("yolo mode carries no deny list — it is explicitly unrestricted", () => {
+    const args = buildArgs({ sessionId: "s", isNew: true, permissionMode: "yolo" });
+    expect(args).not.toContain("--disallowedTools");
+    expect(args).toContain("--dangerously-skip-permissions");
+  });
+});
+
+// --mcp-config MERGES with the host's own MCP configuration by default. A restricted agent was
+// observed with the operator's full MCP surface loaded (Slack, Teams, Outlook, monday.com …),
+// every one of them able to write outward — an exfiltration path when paired with repo Read access.
+describe("chorus mode isolates the MCP surface", () => {
+  it("passes --strict-mcp-config so only the Chorus MCP server loads", () => {
+    const args = buildArgs({ sessionId: "s", isNew: true, mcpConfigPath: "/tmp/m.json" });
+    expect(args).toContain("--strict-mcp-config");
+    expect(args.indexOf("--strict-mcp-config")).toBeGreaterThan(args.indexOf("--mcp-config"));
+  });
+
+  it("does not pass --strict-mcp-config when there is no mcp config to be strict about", () => {
+    const args = buildArgs({ sessionId: "s", isNew: true });
+    expect(args).not.toContain("--strict-mcp-config");
+  });
+
+  it("leaves yolo alone — it has Bash, so restricting MCP there buys nothing", () => {
+    const args = buildArgs({ sessionId: "s", isNew: true, mcpConfigPath: "/tmp/m.json", permissionMode: "yolo" });
+    expect(args).not.toContain("--strict-mcp-config");
   });
 });

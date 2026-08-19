@@ -36,6 +36,22 @@ COPY package.json pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile || pnpm install
 
 COPY . .
+
+# NEXT_PUBLIC_* values are inlined into the client bundle by `next build`, so this has to be present
+# as a build argument rather than a runtime environment variable.
+#
+# The default requests this app's own API scope, which Microsoft Entra ID needs in order to issue an
+# access token the backend can verify (see src/lib/oidc.ts). "{clientId}" is substituted at sign-in
+# from the Company's OIDC config, so the value carries no environment-specific detail and the same
+# image promotes across environments. Override the build arg for a provider that does not need it —
+# Cognito, Auth0 and Keycloak already return a self-addressed access token, so
+# "openid profile email" is sufficient there.
+#
+# Set as an ARG default rather than passed on the command line because `az acr build` cannot pass a
+# build argument whose value contains spaces.
+ARG NEXT_PUBLIC_OIDC_SCOPES="openid profile email api://{clientId}/access_as_user"
+ENV NEXT_PUBLIC_OIDC_SCOPES=$NEXT_PUBLIC_OIDC_SCOPES
+
 RUN pnpm build
 
 # Dereference pnpm symlinks for PGlite packages (needed in production stage)

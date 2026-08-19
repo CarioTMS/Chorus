@@ -51,6 +51,21 @@ describe('verifyOidcAccessToken', () => {
     vi.clearAllMocks();
     // Reset console.error mock to avoid noise in test output
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The signing keys are now located via the issuer's OIDC discovery document, so every
+    // verification path performs one fetch. Stub it so tests never touch the network, deriving the
+    // advertised jwks_uri from whichever issuer was asked for.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        const issuer = String(url).replace('/.well-known/openid-configuration', '');
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({ jwks_uri: `${issuer}/.well-known/jwks.json` }),
+        };
+      })
+    );
   });
 
   it('returns UserAuthContext for valid access token', async () => {
@@ -184,7 +199,7 @@ describe('verifyOidcAccessToken', () => {
     expect(result).toBeNull();
   });
 
-  it('creates JWKS with correct issuer URL', async () => {
+  it('creates JWKS from the jwks_uri advertised by the issuer', async () => {
     // Use a unique issuer to avoid JWKS cache collision
     const uniqueIssuer = 'https://cognito.us-west-2.amazonaws.com/us-west-2_UNIQUE';
     const token = createFakeJwt(
@@ -211,6 +226,12 @@ describe('verifyOidcAccessToken', () => {
 
     await verifyOidcAccessToken(token);
 
+    // The discovery document is consulted, and its jwks_uri is what gets used. This stubbed
+    // provider happens to advertise the Cognito-style path; the point is that the value is read
+    // from discovery rather than assumed.
+    expect(fetch).toHaveBeenCalledWith(
+      `${uniqueIssuer}/.well-known/openid-configuration`
+    );
     expect(createRemoteJWKSet).toHaveBeenCalled();
     const jwksUrl = vi.mocked(createRemoteJWKSet).mock.calls[0][0];
     expect(jwksUrl.toString()).toBe(`${uniqueIssuer}/.well-known/jwks.json`);
@@ -315,5 +336,106 @@ describe('isOidcToken', () => {
 
   it('returns false for empty string', () => {
     expect(isOidcToken('')).toBe(false);
+  });
+});
+
+// Signing keys are located via the issuer's OIDC discovery document rather than by appending
+// "/.well-known/jwks.json" to the issuer. That old guess is a Cognito convention; Entra ID returns
+// 404 for it and publishes its keys under <tenant>/discovery/v2.0/keys, which broke every Entra
+// login. These tests pin the discovery behaviour so the regression cannot come back.
+describe('signing key discovery', () => {
+  const entraTenant = '89ad898b-5bd9-47c4-bb8d-1d3bcc077c84';
+  const entraIssuer = `https://login.microsoftonline.com/${entraTenant}/v2.0`;
+  const entraJwksUri = `https://login.microsoftonline.com/${entraTenant}/discovery/v2.0/keys`;
+
+  function fakeJwt(payload: object): string {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${header}.${body}.sig`;
+  }
+
+  // A fresh module instance per test, because the resolved jwks_uri is cached at module scope.
+  async function freshModule(discovery: { ok: boolean; jwks_uri?: string }) {
+    vi.resetModules();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: discovery.ok,
+      status: discovery.ok ? 200 : 404,
+      statusText: discovery.ok ? 'OK' : 'Not Found',
+      json: async () => ({ jwks_uri: discovery.jwks_uri }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const jose = await import('jose');
+    vi.mocked(jose.createRemoteJWKSet).mockReturnValue(vi.fn() as never);
+    vi.mocked(jose.jwtVerify).mockResolvedValue({
+      payload: { iss: entraIssuer, sub: 'sub-1', email: 'user@cario.com.au' },
+      protectedHeader: { alg: 'RS256' },
+    } as never);
+
+    const { prisma: db } = await import('@/lib/prisma');
+    vi.mocked(db.company.findFirst).mockResolvedValue({
+      uuid: 'c-1',
+      name: 'Cario',
+      oidcEnabled: true,
+      oidcIssuer: entraIssuer,
+    } as never);
+    vi.mocked(db.user.findFirst).mockResolvedValue({
+      uuid: 'u-1',
+      email: 'user@cario.com.au',
+      name: 'User',
+      companyUuid: 'c-1',
+      oidcSub: 'sub-1',
+    } as never);
+
+    const mod = await import('../oidc-auth');
+    return { mod, fetchMock, jose };
+  }
+
+  it('reads jwks_uri from the discovery document', async () => {
+    const { mod, fetchMock, jose } = await freshModule({ ok: true, jwks_uri: entraJwksUri });
+
+    const result = await mod.verifyOidcAccessToken(fakeJwt({ iss: entraIssuer, sub: 'sub-1' }));
+
+    expect(result).not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://login.microsoftonline.com/${entraTenant}/v2.0/.well-known/openid-configuration`
+    );
+    expect(vi.mocked(jose.createRemoteJWKSet)).toHaveBeenCalledWith(new URL(entraJwksUri));
+  });
+
+  it('never requests the Cognito-style guessed jwks path', async () => {
+    const { mod, fetchMock, jose } = await freshModule({ ok: true, jwks_uri: entraJwksUri });
+
+    await mod.verifyOidcAccessToken(fakeJwt({ iss: entraIssuer, sub: 'sub-1' }));
+
+    const requested = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(requested.some((u) => u.endsWith('/.well-known/jwks.json'))).toBe(false);
+    const keySetUrls = vi.mocked(jose.createRemoteJWKSet).mock.calls.map((c) => String(c[0]));
+    expect(keySetUrls.some((u) => u.endsWith('/.well-known/jwks.json'))).toBe(false);
+  });
+
+  it('caches the discovery lookup across verifications', async () => {
+    const { mod, fetchMock } = await freshModule({ ok: true, jwks_uri: entraJwksUri });
+
+    await mod.verifyOidcAccessToken(fakeJwt({ iss: entraIssuer, sub: 'sub-1' }));
+    await mod.verifyOidcAccessToken(fakeJwt({ iss: entraIssuer, sub: 'sub-1' }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when the discovery document is unreachable', async () => {
+    const { mod } = await freshModule({ ok: false });
+
+    const result = await mod.verifyOidcAccessToken(fakeJwt({ iss: entraIssuer, sub: 'sub-1' }));
+
+    expect(result).toBeNull();
+  });
+
+  it('fails closed when the discovery document has no jwks_uri', async () => {
+    const { mod } = await freshModule({ ok: true, jwks_uri: undefined });
+
+    const result = await mod.verifyOidcAccessToken(fakeJwt({ iss: entraIssuer, sub: 'sub-1' }));
+
+    expect(result).toBeNull();
   });
 });
