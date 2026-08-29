@@ -64,10 +64,21 @@ export async function getEntraClientCredentialsToken({
 /**
  * Ask the Azure CLI for a token for the front door's audience.
  *
- * Development convenience, not the production shape: it authenticates as whoever is
- * signed in, so the token's app id is the CLI's rather than this daemon's, and it stops
- * working when that login goes stale — silently, because cached tokens for other
- * audiences keep succeeding. Prefer {@link getEntraClientCredentialsToken}.
+ * Development convenience, not the production shape, for three reasons of increasing
+ * seriousness.
+ *
+ * The token's app id is the CLI's rather than this daemon's, so allow-listing it admits
+ * every caller that can run `az`. It stops working when the operator's login goes stale —
+ * silently, because cached tokens for other audiences keep succeeding.
+ *
+ * And the one that is a correctness problem rather than a security or availability one:
+ * the front door partitions sessions by the caller's object id, and a user-delegated token
+ * carries the *person's*. So conversations belong to whoever is signed in. Change operator,
+ * or run the daemon from a second machine under a different login, and every existing
+ * conversation resolves to an empty session — the agent re-clones and the workspace is
+ * lost. Continuity therefore requires a stable service identity, which makes
+ * {@link getEntraClientCredentialsToken} a requirement for any real deployment rather than
+ * a hardening step.
  *
  * The daemon authenticates as whoever is signed in, which is the whole point: its
  * identity is the isolation key the front door partitions sessions by, so two daemons
