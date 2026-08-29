@@ -21,7 +21,53 @@ const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 const DEFAULT_TEXT_IDLE_MS = 750;
 
 /**
+ * Ask Entra for a token as the daemon's OWN application, via client credentials.
+ *
+ * This is the identity the front door should be told about. A token from the Azure CLI
+ * carries the CLI's first-party app id, so allow-listing it would admit anything able to
+ * run `az` on any machine — the grant would not describe this daemon at all. A dedicated
+ * app registration gives a distinct app id to allow-list and to revoke on its own.
+ *
+ * A form POST, so no dependency: MSAL would buy refresh and cache handling that a
+ * per-wake token does not need.
+ *
+ * @param {{ tenantId: string, clientId: string, clientSecret: string, audience: string,
+ *           fetchImpl?: typeof fetch }} o
+ * @returns {Promise<string>}
+ */
+export async function getEntraClientCredentialsToken({
+  tenantId,
+  clientId,
+  clientSecret,
+  audience,
+  fetchImpl = globalThis.fetch,
+}) {
+  const scope = audience.endsWith("/.default") ? audience : `${audience.replace(/\/+$/, "")}/.default`;
+  const response = await fetchImpl(`https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: clientId,
+      client_secret: clientSecret,
+      scope,
+    }).toString(),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload.access_token) {
+    // Never echo the response body: a token endpoint's error can carry request context.
+    throw new Error(`client-credentials token request failed (${response.status}): ${payload.error ?? "no token"}`);
+  }
+  return payload.access_token;
+}
+
+/**
  * Ask the Azure CLI for a token for the front door's audience.
+ *
+ * Development convenience, not the production shape: it authenticates as whoever is
+ * signed in, so the token's app id is the CLI's rather than this daemon's, and it stops
+ * working when that login goes stale — silently, because cached tokens for other
+ * audiences keep succeeding. Prefer {@link getEntraClientCredentialsToken}.
  *
  * The daemon authenticates as whoever is signed in, which is the whole point: its
  * identity is the isolation key the front door partitions sessions by, so two daemons
@@ -153,13 +199,34 @@ export class AcaSpawner {
     this.audience = opts.audience ?? process.env.CHORUS_ACA_AUDIENCE ?? "";
     this.model = opts.model ?? process.env.CHORUS_ACA_MODEL ?? null;
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
-    this.getTokenFn = opts.getTokenFn ?? getAzureCliToken;
+    // The daemon's own application when one is configured, otherwise the operator's CLI
+    // login. Configuring the first is what lets the front door allow-list this daemon
+    // specifically rather than every caller that happens to use the Azure CLI.
+    this.tenantId = opts.tenantId ?? process.env.CHORUS_ACA_TENANT_ID ?? "";
+    this.clientId = opts.clientId ?? process.env.CHORUS_ACA_CLIENT_ID ?? "";
+    this.clientSecret = opts.clientSecret ?? process.env.CHORUS_ACA_CLIENT_SECRET ?? "";
+    this.getTokenFn = opts.getTokenFn ?? this.#defaultTokenSource();
     this.textIdleMs = opts.textIdleMs ?? DEFAULT_TEXT_IDLE_MS;
     this.logger = opts.logger ?? NOOP_LOGGER;
 
     // Supplied to the control handler's killer seam, so an interrupt reaches the front
     // door's stop endpoint instead of a pid that does not exist.
     this.killer = killRemoteRun;
+  }
+
+  /** Client credentials when the daemon has an identity of its own; the CLI otherwise. */
+  #defaultTokenSource() {
+    if (this.tenantId && this.clientId && this.clientSecret) {
+      return ({ audience }) =>
+        getEntraClientCredentialsToken({
+          tenantId: this.tenantId,
+          clientId: this.clientId,
+          clientSecret: this.clientSecret,
+          audience,
+          fetchImpl: this.fetchImpl,
+        });
+    }
+    return getAzureCliToken;
   }
 
   /**

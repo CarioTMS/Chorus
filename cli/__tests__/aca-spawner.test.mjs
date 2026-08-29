@@ -4,6 +4,8 @@ import {
   RemoteRunHandle,
   killRemoteRun,
   parseSseFrames,
+  getAzureCliToken,
+  getEntraClientCredentialsToken,
 } from "../aca-spawner.mjs";
 import { selectSpawner } from "../spawner-select.mjs";
 import { KNOWN_AGENTS } from "../daemon-agent.mjs";
@@ -278,5 +280,71 @@ describe("SSE parsing", () => {
 
     expect(frames).toHaveLength(1);
     expect(JSON.parse(frames[0].data).delta).toBe("x");
+  });
+});
+
+describe("caller identity", () => {
+  // Which app id the token carries decides what has to be added to the front door's
+  // allowedApplications. A CLI token carries the Azure CLI's app id, so allow-listing it
+  // would admit anything able to run `az` — a grant that does not describe this daemon.
+  it("uses the daemon's own application when one is configured", async () => {
+    const seen = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      seen.push({ url: String(url), body: init?.body });
+      if (String(url).includes("login.microsoftonline.com")) {
+        return { ok: true, status: 200, json: async () => ({ access_token: "app-token" }) };
+      }
+      return { ok: true, status: 200, body: sseBody(happyStream()), text: async () => "" };
+    });
+    const spawner = new AcaSpawner({
+      baseUrl: "https://frontdoor.test",
+      audience: "api://frontdoor",
+      tenantId: "tenant-1",
+      clientId: "daemon-app",
+      clientSecret: "shh",
+      fetchImpl,
+      textIdleMs: 0,
+    });
+
+    await spawner.wake({ prompt: "p", sessionId: CONV });
+
+    const tokenCall = seen.find((c) => c.url.includes("login.microsoftonline.com"));
+    expect(tokenCall.url).toContain("/tenant-1/oauth2/v2.0/token");
+    expect(tokenCall.body).toContain("grant_type=client_credentials");
+    expect(tokenCall.body).toContain("client_id=daemon-app");
+    // Audience is normalised to a .default scope rather than sent bare.
+    expect(tokenCall.body).toContain(encodeURIComponent("api://frontdoor/.default"));
+    const submit = seen.find((c) => c.url.endsWith("/v1/responses"));
+    expect(submit).toBeTruthy();
+  });
+
+  it("falls back to the operator's CLI login when it has no identity of its own", () => {
+    const spawner = new AcaSpawner({ baseUrl: "https://f.test", audience: "api://f" });
+
+    expect(spawner.getTokenFn).toBe(getAzureCliToken);
+  });
+
+  it("does not echo the token endpoint's response body into the error", async () => {
+    const fetchImpl = async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: "invalid_client", error_description: "secret 12345 rejected for tenant" }),
+    });
+
+    await expect(
+      getEntraClientCredentialsToken({
+        tenantId: "t",
+        clientId: "c",
+        clientSecret: "s",
+        audience: "api://f",
+        fetchImpl,
+      })
+    ).rejects.toThrow(/invalid_client/);
+
+    await expect(
+      getEntraClientCredentialsToken({
+        tenantId: "t", clientId: "c", clientSecret: "s", audience: "api://f", fetchImpl,
+      })
+    ).rejects.not.toThrow(/12345/);
   });
 });
