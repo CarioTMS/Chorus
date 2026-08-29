@@ -367,6 +367,20 @@ describe("front-door version drift", () => {
     expect(result.isNew).toBe(true);
   });
 
+  it("says it once per spawner, not once per wake", async () => {
+    const warnings = [];
+    const stream =
+      frame("response.created", { response: { id: RUN, conversation: { id: CONV } } }) +
+      frame("response.completed", { type: "response.completed" });
+    const logger = { warn: (m) => warnings.push(m), info() {}, error() {} };
+    const { spawner } = spawnerWith(stream, { logger });
+
+    await spawner.wake({ prompt: "p", sessionId: CONV });
+    await spawner.wake({ prompt: "p", sessionId: CONV });
+
+    expect(warnings.filter((w) => /predates caller-chosen/.test(w))).toHaveLength(1);
+  });
+
   it("stays quiet when the front door does report it", async () => {
     const warnings = [];
     const { spawner } = spawnerWith(happyStream({ resumed: true }), {

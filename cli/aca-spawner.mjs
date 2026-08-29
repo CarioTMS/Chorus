@@ -236,6 +236,10 @@ export class AcaSpawner {
     this.textIdleMs = opts.textIdleMs ?? DEFAULT_TEXT_IDLE_MS;
     this.logger = opts.logger ?? NOOP_LOGGER;
 
+    // Set once the missing-continuity gap has been reported, so it is stated per spawner
+    // rather than per wake. See the branch that sets it.
+    this.warnedAboutContinuity = false;
+
     // Supplied to the control handler's killer seam, so an interrupt reaches the front
     // door's stop endpoint instead of a pid that does not exist.
     this.killer = killRemoteRun;
@@ -371,7 +375,11 @@ export class AcaSpawner {
           conversationId = payload?.response?.conversation?.id ?? conversationId;
           if (typeof payload?.response?.cario_conversation_resumed === "boolean") {
             isNew = !payload.response.cario_conversation_resumed;
-          } else if (anchor) {
+          } else if (anchor && !this.warnedAboutContinuity) {
+            // Once per spawner, not once per wake. A warning that repeats every turn stops
+            // being read by the third one, and this describes a deployment gap that does
+            // not change between wakes — so saying it once keeps it legible.
+            this.warnedAboutContinuity = true;
             // The field is absent, so this front door predates it — and the commit that
             // added it is the one after the commit that made a caller-chosen conversation
             // id persist. A front door without the first very likely lacks the second, in
