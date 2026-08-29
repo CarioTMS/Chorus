@@ -348,3 +348,34 @@ describe("caller identity", () => {
     ).rejects.not.toThrow(/12345/);
   });
 });
+
+describe("front-door version drift", () => {
+  // A front door predating the conversation-id fix reads the caller's id and stores under
+  // its own, so every wake starts a new conversation while reporting continuity. Runs
+  // succeed; the agent just re-clones forever. Nothing else in the system notices.
+  it("warns when the front door does not report conversation continuity", async () => {
+    const warnings = [];
+    const stream =
+      frame("response.created", { response: { id: RUN, conversation: { id: CONV } } }) +
+      frame("response.completed", { type: "response.completed" });
+    const { spawner } = spawnerWith(stream, { logger: { warn: (m) => warnings.push(m), info() {}, error() {} } });
+
+    const result = await spawner.wake({ prompt: "p", sessionId: CONV });
+
+    expect(warnings.join(" ")).toMatch(/predates caller-chosen conversation ids/);
+    expect(result.exitCode).toBe(0); // a warning, not a failure — the run itself is fine
+    expect(result.isNew).toBe(true);
+  });
+
+  it("stays quiet when the front door does report it", async () => {
+    const warnings = [];
+    const { spawner } = spawnerWith(happyStream({ resumed: true }), {
+      logger: { warn: (m) => warnings.push(m), info() {}, error() {} },
+    });
+
+    const result = await spawner.wake({ prompt: "p", sessionId: CONV });
+
+    expect(warnings.join(" ")).not.toMatch(/predates/);
+    expect(result.isNew).toBe(false);
+  });
+});

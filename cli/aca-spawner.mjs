@@ -371,6 +371,19 @@ export class AcaSpawner {
           conversationId = payload?.response?.conversation?.id ?? conversationId;
           if (typeof payload?.response?.cario_conversation_resumed === "boolean") {
             isNew = !payload.response.cario_conversation_resumed;
+          } else if (anchor) {
+            // The field is absent, so this front door predates it — and the commit that
+            // added it is the one after the commit that made a caller-chosen conversation
+            // id persist. A front door without the first very likely lacks the second, in
+            // which case it reads our id and stores under its own, and every wake silently
+            // starts a new conversation while reporting continuity. That failure is
+            // invisible from here: runs succeed, the agent just re-clones every time. Say
+            // so once rather than let it be discovered as "the agent never remembers".
+            this.logger.warn(
+              "[Chorus] aca: front door did not report cario_conversation_resumed; it predates " +
+                "caller-chosen conversation ids, so this session may not resume and the agent may " +
+                "re-clone on every wake. Deploy a front door at or after the conversation-id fix."
+            );
           }
           // The run exists and the job execution has started — the same instant the local
           // backends report a spawned subprocess. The waker advances the turn
