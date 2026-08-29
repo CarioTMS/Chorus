@@ -294,7 +294,10 @@ export function buildDaemon(creds, deps = {}) {
         advanceTurn,
         verbose,
         validateRuntimeCwd: (runtimeCwd) => validateDirectory({ cwd: runtimeCwd, browseRoots }),
-        killer: deps.killer,
+        // Seam: a backend that owns its own runs supplies the killer that stops them.
+        // The local spawners define none and keep the process-tree default; the remote
+        // one has no pid to signal, so without this an interrupt would silently no-op.
+        killer: deps.killer ?? spawner.killer,
         sigintTimeoutMs,
       });
     const startupKey = cwd ?? process.cwd();

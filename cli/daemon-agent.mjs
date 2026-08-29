@@ -19,7 +19,7 @@ import { loginFilePath } from "./credentials.mjs";
 /** The agent backends the daemon recognizes. All are implemented (claude-code
  * via ClaudeSpawner, codex via CodexSpawner, kiro via KiroSpawner — see
  * spawner-select.mjs). */
-export const KNOWN_AGENTS = ["claude-code", "codex", "kiro"];
+export const KNOWN_AGENTS = ["claude-code", "codex", "kiro", "aca"];
 
 /** The default agent backend when neither --agent nor CHORUS_AGENT is set. */
 export const DEFAULT_AGENT = "claude-code";

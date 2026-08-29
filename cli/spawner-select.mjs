@@ -9,18 +9,25 @@
 // before this runs, so an unrecognized type here is not a user error path — we
 // fall back to the safe default (claude-code) rather than throw.
 
+import { AcaSpawner } from "./aca-spawner.mjs";
 import { ClaudeSpawner } from "./claude-spawner.mjs";
 import { CodexSpawner } from "./codex-spawner.mjs";
 import { KiroSpawner } from "./kiro-spawner.mjs";
 
 /**
  * Construct the spawner backend for `agentType`.
- * @param {string} agentType  "claude-code" | "codex" | "kiro" (already validated upstream).
+ * @param {string} agentType  "claude-code" | "codex" | "kiro" | "aca" (already validated upstream).
  * @param {{ logger?: any, permissionMode?: "chorus"|"yolo", creds?: { url: string, apiKey: string } }} [opts]
  * @returns {import("./codex-spawner.mjs").Spawner}
  */
 export function selectSpawner(agentType, opts = {}) {
   const { logger, permissionMode, creds } = opts;
+  if (agentType === "aca") {
+    // Remote backend: no subprocess, no share. Takes neither permissionMode (the run's
+    // sandbox is the job container) nor creds (it authenticates as its own caller
+    // identity), so passing them would only imply an influence it does not have.
+    return new AcaSpawner({ logger });
+  }
   if (agentType === "codex") {
     return new CodexSpawner({ logger, permissionMode, creds });
   }
