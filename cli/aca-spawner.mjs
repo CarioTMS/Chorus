@@ -188,6 +188,22 @@ export async function killRemoteRun(target, opts = {}) {
 }
 
 /**
+ * Configuration:
+ *
+ *   CHORUS_ACA_FRONTDOOR_URL   front-door base URL
+ *   CHORUS_ACA_AUDIENCE        token audience the front door validates
+ *   CHORUS_ACA_MODEL           optional model name passed through to the agent
+ *   CHORUS_ACA_TENANT_ID       \
+ *   CHORUS_ACA_CLIENT_ID        > the daemon's own application; without these it falls
+ *   CHORUS_ACA_CLIENT_SECRET   /  back to the operator's Azure CLI login (development only)
+ *
+ * The secret is a property of where this daemon runs, not of the design. Running on a
+ * laptop, a client secret is the way to hold a service identity. In Azure the same app
+ * registration is replaced by a managed identity and the secret disappears; in CI a
+ * federated credential does the same with nothing to rotate. What matters in every case is
+ * that the identity is a service rather than a person, because that is what keeps the
+ * front door's isolation key — and therefore the conversation — stable.
+ *
  * @typedef {Object} AcaSpawnerOptions
  * @property {string} [baseUrl]    Front-door base URL; defaults to CHORUS_ACA_FRONTDOOR_URL.
  * @property {string} [audience]   Token audience; defaults to CHORUS_ACA_AUDIENCE.
