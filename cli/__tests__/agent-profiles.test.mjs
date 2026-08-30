@@ -264,6 +264,43 @@ describe("profiles command", () => {
     expect(store.update).not.toHaveBeenCalled();
   });
 
+  it("keeps an environment named secret intact and makes the second apply byte-idempotent", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "chorus-profiles-"));
+    const statePath = join(directory, "state.json");
+    const args = ["apply", "--manifest", "fixture.json", "--environment", "secret", "--state", statePath];
+    try {
+      let firstOutput = "";
+      const firstCode = await runAgentProfiles(args, {
+        readManifest: async () => manifest(),
+        stdout: { write: (text) => (firstOutput += text) },
+        stderr: { write: vi.fn() },
+      });
+
+      expect(firstCode).toBe(0);
+      expect(JSON.parse(firstOutput).summary).toEqual({ create: 1, update: 0, noop: 0, error: 0 });
+      const firstBytes = await readFile(statePath, "utf8");
+      expect(JSON.parse(firstBytes).environments.secret).toEqual([{
+        ...profile(),
+        environment: "secret",
+        active: false,
+      }]);
+      expect(firstBytes).not.toContain("[REDACTED]");
+
+      let secondOutput = "";
+      const secondCode = await runAgentProfiles(args, {
+        readManifest: async () => manifest(),
+        stdout: { write: (text) => (secondOutput += text) },
+        stderr: { write: vi.fn() },
+      });
+
+      expect(secondCode).toBe(0);
+      expect(JSON.parse(secondOutput).summary).toEqual({ create: 0, update: 0, noop: 1, error: 0 });
+      expect(await readFile(statePath, "utf8")).toBe(firstBytes);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps the checked-in schema and example parseable", async () => {
     const schema = JSON.parse(await readFile(new URL("../../config/agent-profiles.schema.json", import.meta.url), "utf8"));
     const example = JSON.parse(await readFile(new URL("../../config/examples/agent-profiles.json", import.meta.url), "utf8"));
