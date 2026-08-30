@@ -39,7 +39,7 @@ class MemoryStore {
     this.list = vi.fn(async () => structuredClone(this.items));
     this.create = vi.fn(async (item) => {
       if (this.failCreate.has(item.key)) {
-        throw new Error("apiKey=cho_sensitive authorization=Bearer_private password=hunter2");
+        throw new Error("apiKey=cho_sensitive authorization=Bearer_private password=hunter2 Bearer eyJhbGciOiJIUzI1NiJ9.SECRETPAYLOAD.sig cho_live_9f3aSECRETKEY");
       }
       this.items.push(structuredClone(item));
     });
@@ -181,6 +181,8 @@ describe("apply", () => {
     expect(JSON.stringify(result)).not.toContain("cho_sensitive");
     expect(JSON.stringify(result)).not.toContain("Bearer_private");
     expect(JSON.stringify(result)).not.toContain("hunter2");
+    expect(JSON.stringify(result)).not.toContain("eyJhbGciOiJIUzI1NiJ9.SECRETPAYLOAD.sig");
+    expect(JSON.stringify(result)).not.toContain("cho_live_9f3aSECRETKEY");
     expect(result.changes.find((item) => item.key === "pm-1").error).toContain("[REDACTED]");
   });
 

@@ -212,7 +212,10 @@ function summarize(changes) {
 
 function safeError(error) {
   const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/(api[-_]?key|authorization|credential|password|secret|token)\s*[:=]\s*\S+/gi, "$1=[REDACTED]");
+  return message
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/cho_[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/(api[-_]?key|authorization|credential|password|secret|token)\s*[:=]\s*\S+/gi, "$1=[REDACTED]");
 }
 
 /** Plan every desired profile. Missing current profiles are never retired. */
