@@ -24,7 +24,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // client commands that connect OUT to a remote Chorus server. Their modules are
 // lazy-imported so the server-launch path pays no startup cost.
 
-const SUBCOMMANDS = new Set(["daemon", "login"]);
+const SUBCOMMANDS = new Set(["daemon", "login", "profiles"]);
 
 // Client-subcommand arg parsing + help text live in cli/client-args.mjs so they
 // are pure and unit-testable (this entry module runs side effects at import).
@@ -54,6 +54,10 @@ function pkgVersion() {
 }
 
 async function runSubcommand(name, rest) {
+  if (name === "profiles") {
+    const { runAgentProfiles } = await import("./cli/agent-profiles-command.mjs");
+    return runAgentProfiles(rest);
+  }
   const flags = parseClientFlags(rest);
 
   // Per-subcommand --help / -h fast-path: print subcommand-specific help and
@@ -150,6 +154,7 @@ USAGE
   chorus daemon [--url --api-key]  Connect to a remote Chorus server, subscribe to the
                                    agent notification stream, and wake a local headless
                                    Claude Code on task dispatch
+  chorus profiles <mode>           Validate, plan or apply an agent-profile manifest
 
 SERVER OPTIONS
   -p, --port <port>        HTTP server port             (default: 8637, env: PORT)

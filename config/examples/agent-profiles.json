@@ -1,0 +1,32 @@
+{
+  "apiVersion": "chorus.ai/v1alpha1",
+  "kind": "AgentProfileFleet",
+  "profiles": [
+    {
+      "key": "test-developer-1",
+      "displayName": "Test Developer 1",
+      "role": "developer_agent",
+      "personaBundle": "developer",
+      "skillBundle": "developer",
+      "defaultModel": "gpt-5.6-sol",
+      "modelAllowlist": ["gpt-5.6-sol", "gpt-5.6-terra"],
+      "workspaceNamespace": "test-developer-1",
+      "daemonDirectoryKey": "test-developer-1",
+      "enabledEnvironments": ["test"],
+      "enabled": true
+    },
+    {
+      "key": "test-pm-1",
+      "displayName": "Test PM 1",
+      "role": "pm_agent",
+      "personaBundle": "pm",
+      "skillBundle": "pm",
+      "defaultModel": "gpt-5.6-terra",
+      "modelAllowlist": ["gpt-5.6-terra"],
+      "workspaceNamespace": "test-pm-1",
+      "daemonDirectoryKey": "test-pm-1",
+      "enabledEnvironments": ["test"],
+      "enabled": true
+    }
+  ]
+}

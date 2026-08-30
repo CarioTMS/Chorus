@@ -1,0 +1,228 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, it, vi } from "vitest";
+import {
+  applyProfileReconciliation,
+  planProfileReconciliation,
+  redactSecrets,
+  validateProfileManifest,
+} from "../agent-profiles.mjs";
+import { runAgentProfiles } from "../agent-profiles-command.mjs";
+
+function profile(overrides = {}) {
+  return {
+    key: "dev-1",
+    displayName: "Developer One",
+    role: "developer_agent",
+    personaBundle: "developer",
+    skillBundle: "developer",
+    defaultModel: "gpt-5.6-sol",
+    modelAllowlist: ["gpt-5.6-sol", "gpt-5.6-terra"],
+    workspaceNamespace: "dev-1",
+    daemonDirectoryKey: "dev-1",
+    enabledEnvironments: ["test"],
+    enabled: true,
+    ...overrides,
+  };
+}
+
+function manifest(profiles = [profile()]) {
+  return { apiVersion: "chorus.ai/v1alpha1", kind: "AgentProfileFleet", profiles };
+}
+
+class MemoryStore {
+  constructor(items = [], { failCreate = new Set(), failUpdate = new Set() } = {}) {
+    this.items = structuredClone(items);
+    this.failCreate = failCreate;
+    this.failUpdate = failUpdate;
+    this.list = vi.fn(async () => structuredClone(this.items));
+    this.create = vi.fn(async (item) => {
+      if (this.failCreate.has(item.key)) throw new Error("authorization=Bearer-sensitive-token");
+      this.items.push(structuredClone(item));
+    });
+    this.update = vi.fn(async (key, item) => {
+      if (this.failUpdate.has(key)) throw new Error("apiKey=cho_sensitive");
+      const index = this.items.findIndex((entry) => entry.key === key);
+      this.items[index] = structuredClone(item);
+    });
+  }
+}
+
+describe("agent profile manifest", () => {
+  it("accepts and normalizes valid multi-profile input", () => {
+    const input = manifest([
+      profile(),
+      profile({
+        key: "pm-1",
+        displayName: "Project Manager One",
+        role: "pm_agent",
+        personaBundle: "pm",
+        skillBundle: "pm",
+        defaultModel: "gpt-5.6-terra",
+        modelAllowlist: ["gpt-5.6-terra"],
+        workspaceNamespace: "pm-1",
+        daemonDirectoryKey: "pm-1",
+      }),
+    ]);
+
+    const result = validateProfileManifest(input);
+
+    expect(result.valid).toBe(true);
+    expect(result.manifest.profiles).toHaveLength(2);
+    expect(result.manifest.profiles[0].modelAllowlist).toEqual(["gpt-5.6-sol", "gpt-5.6-terra"]);
+  });
+
+  it.each([
+    ["duplicate keys", [profile(), profile({ key: "dev-1", displayName: "Other", workspaceNamespace: "other", daemonDirectoryKey: "other" })], "key"],
+    ["duplicate names", [profile(), profile({ key: "other", displayName: "developer one", workspaceNamespace: "other", daemonDirectoryKey: "other" })], "displayName"],
+    ["reused namespace", [profile(), profile({ key: "other", displayName: "Other", workspaceNamespace: "dev-1", daemonDirectoryKey: "other" })], "workspaceNamespace"],
+    ["reused directory key", [profile(), profile({ key: "other", displayName: "Other", workspaceNamespace: "other", daemonDirectoryKey: "dev-1" })], "daemonDirectoryKey"],
+    ["unknown role", [profile({ role: "owner" })], "role"],
+    ["unknown persona bundle", [profile({ personaBundle: "sales" })], "personaBundle"],
+    ["unknown skill bundle", [profile({ skillBundle: "root" })], "skillBundle"],
+    ["empty allowlist", [profile({ modelAllowlist: [] })], "modelAllowlist"],
+    ["default outside allowlist", [profile({ defaultModel: "grok-4.3" })], "defaultModel"],
+  ])("rejects %s", (_name, profiles, path) => {
+    const result = validateProfileManifest(manifest(profiles));
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((error) => error.path.includes(path))).toBe(true);
+  });
+
+  it("rejects secret and unknown fields without echoing their values", () => {
+    const input = manifest([{ ...profile(), apiKey: "cho_do-not-print", mystery: "also-private" }]);
+    const output = JSON.stringify(validateProfileManifest(input));
+
+    expect(output).toContain("secret fields are forbidden");
+    expect(output).not.toContain("cho_do-not-print");
+    expect(output).not.toContain("also-private");
+  });
+});
+
+describe("planning", () => {
+  it("reports creates, updates and no-ops without mutation", async () => {
+    const unchanged = { ...profile(), environment: "test", active: true };
+    const changed = {
+      ...profile({ key: "pm-1", displayName: "Old PM", role: "pm_agent", personaBundle: "pm", skillBundle: "pm", workspaceNamespace: "pm-1", daemonDirectoryKey: "pm-1" }),
+      environment: "test",
+      active: true,
+    };
+    const store = new MemoryStore([unchanged, changed]);
+    const input = manifest([
+      profile(),
+      profile({ key: "pm-1", displayName: "New PM", role: "pm_agent", personaBundle: "pm", skillBundle: "pm", workspaceNamespace: "pm-1", daemonDirectoryKey: "pm-1" }),
+      profile({ key: "admin-1", displayName: "Admin", role: "admin_agent", personaBundle: "admin", skillBundle: "admin", workspaceNamespace: "admin-1", daemonDirectoryKey: "admin-1" }),
+    ]);
+
+    const result = await planProfileReconciliation(input, { environment: "test", store });
+
+    expect(result.summary).toEqual({ create: 1, update: 1, noop: 1, error: 0 });
+    expect(result.changes.map((item) => item.action)).toEqual(["noop", "update", "create"]);
+    expect(store.create).not.toHaveBeenCalled();
+    expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it("validates the whole manifest before reading external state", async () => {
+    const store = new MemoryStore();
+    const result = await planProfileReconciliation(manifest([profile({ modelAllowlist: [] })]), { environment: "test", store });
+
+    expect(result.valid).toBe(false);
+    expect(store.list).not.toHaveBeenCalled();
+  });
+});
+
+describe("apply", () => {
+  it("is idempotent: the second unchanged apply makes no material changes", async () => {
+    const store = new MemoryStore();
+
+    const first = await applyProfileReconciliation(manifest(), { environment: "test", store });
+    const second = await applyProfileReconciliation(manifest(), { environment: "test", store });
+
+    expect(first.summary).toEqual({ create: 1, update: 0, noop: 0, error: 0 });
+    expect(second.summary).toEqual({ create: 0, update: 0, noop: 1, error: 0 });
+    expect(store.create).toHaveBeenCalledTimes(1);
+    expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it("reports a partial profile failure and continues other profiles", async () => {
+    const store = new MemoryStore([], { failCreate: new Set(["pm-1"]) });
+    const input = manifest([
+      profile(),
+      profile({ key: "pm-1", displayName: "PM", role: "pm_agent", personaBundle: "pm", skillBundle: "pm", workspaceNamespace: "pm-1", daemonDirectoryKey: "pm-1" }),
+      profile({ key: "admin-1", displayName: "Admin", role: "admin_agent", personaBundle: "admin", skillBundle: "admin", workspaceNamespace: "admin-1", daemonDirectoryKey: "admin-1" }),
+    ]);
+
+    const result = await applyProfileReconciliation(input, { environment: "test", store });
+
+    expect(result.summary).toEqual({ create: 2, update: 0, noop: 0, error: 1 });
+    expect(store.items.map((item) => item.key)).toEqual(["dev-1", "admin-1"]);
+    expect(JSON.stringify(result)).not.toContain("sensitive-token");
+    expect(result.changes.find((item) => item.key === "pm-1").error).toContain("[REDACTED]");
+  });
+
+  it("does not retire current state when a manifest entry is removed", async () => {
+    const store = new MemoryStore();
+    const pm = profile({ key: "pm-1", displayName: "PM", role: "pm_agent", personaBundle: "pm", skillBundle: "pm", workspaceNamespace: "pm-1", daemonDirectoryKey: "pm-1" });
+    await applyProfileReconciliation(manifest([profile(), pm]), { environment: "test", store });
+
+    const result = await applyProfileReconciliation(manifest([profile()]), { environment: "test", store });
+
+    expect(result.summary).toEqual({ create: 0, update: 0, noop: 1, error: 0 });
+    expect(store.items.map((item) => item.key)).toEqual(["dev-1", "pm-1"]);
+    expect(store.delete).toBeUndefined();
+  });
+
+  it("reconciles an explicitly disabled profile without deleting it", async () => {
+    const store = new MemoryStore();
+    await applyProfileReconciliation(manifest(), { environment: "test", store });
+
+    const result = await applyProfileReconciliation(manifest([profile({ enabled: false })]), { environment: "test", store });
+
+    expect(result.summary).toEqual({ create: 0, update: 1, noop: 0, error: 0 });
+    expect(store.items[0]).toMatchObject({ key: "dev-1", enabled: false, active: false });
+  });
+});
+
+describe("secret redaction", () => {
+  it("redacts nested sensitive keys", () => {
+    expect(redactSecrets({ apiKey: "cho_x", nested: { accessToken: "jwt", okay: "visible" } })).toEqual({
+      apiKey: "[REDACTED]",
+      nested: { accessToken: "[REDACTED]", okay: "visible" },
+    });
+  });
+});
+
+describe("profiles command", () => {
+  it("emits machine-readable validation output", async () => {
+    let output = "";
+    const code = await runAgentProfiles(["validate", "--manifest", "fixture.json"], {
+      readManifest: async () => manifest(),
+      stdout: { write: (text) => (output += text) },
+      stderr: { write: vi.fn() },
+    });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(output)).toMatchObject({ mode: "validate", valid: true, profileCount: 1 });
+  });
+
+  it("plan mode never invokes mutating store methods", async () => {
+    const store = new MemoryStore();
+    let output = "";
+    const code = await runAgentProfiles(["plan", "--manifest", "fixture.json", "--environment", "test"], {
+      readManifest: async () => manifest(),
+      store,
+      stdout: { write: (text) => (output += text) },
+      stderr: { write: vi.fn() },
+    });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(output).summary.create).toBe(1);
+    expect(store.create).not.toHaveBeenCalled();
+    expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps the checked-in schema and example parseable", async () => {
+    const schema = JSON.parse(await readFile(new URL("../../config/agent-profiles.schema.json", import.meta.url), "utf8"));
+    const example = JSON.parse(await readFile(new URL("../../config/examples/agent-profiles.json", import.meta.url), "utf8"));
+    expect(schema.properties.apiVersion.const).toBe("chorus.ai/v1alpha1");
+    expect(validateProfileManifest(example).valid).toBe(true);
+  });
+});

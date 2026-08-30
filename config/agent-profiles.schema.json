@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chorus.ai/schemas/agent-profiles.v1alpha1.json",
+  "title": "Chorus runtime-agent profile fleet",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "profiles"],
+  "properties": {
+    "apiVersion": { "const": "chorus.ai/v1alpha1" },
+    "kind": { "const": "AgentProfileFleet" },
+    "profiles": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/profile" }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "displayName",
+        "role",
+        "personaBundle",
+        "skillBundle",
+        "defaultModel",
+        "modelAllowlist",
+        "workspaceNamespace",
+        "daemonDirectoryKey",
+        "enabledEnvironments",
+        "enabled"
+      ],
+      "properties": {
+        "key": { "$ref": "#/$defs/identifier" },
+        "displayName": { "type": "string", "minLength": 1 },
+        "role": { "enum": ["developer_agent", "pm_agent", "admin_agent"] },
+        "personaBundle": { "enum": ["developer", "pm", "admin"] },
+        "skillBundle": { "enum": ["developer", "pm", "admin"] },
+        "defaultModel": { "type": "string", "minLength": 1 },
+        "modelAllowlist": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "workspaceNamespace": { "$ref": "#/$defs/identifier" },
+        "daemonDirectoryKey": { "$ref": "#/$defs/identifier" },
+        "enabledEnvironments": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "enabled": { "type": "boolean" }
+      }
+    }
+  }
+}
