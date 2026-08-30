@@ -30,6 +30,7 @@ Host ACA endpoint/authentication and worker identity are configured separately.
 }
 
 export function parseAgentProfilesArgs(args) {
+  if (args[0] === "--help" || args[0] === "-h") return { mode: undefined, pretty: false, help: true };
   const result = { mode: args[0], pretty: false };
   for (let index = 1; index < args.length; index += 1) {
     const arg = args[index];

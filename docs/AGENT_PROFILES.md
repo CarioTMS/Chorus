@@ -32,6 +32,19 @@ intentionally no delete or implicit retirement operation. Removing a manifest en
 therefore leaves existing actors, workspaces and audit history untouched. To stop a
 managed profile, retain it in the relevant environment and set `enabled` to `false`.
 
+The command records every requested environment. Applying a profile to an environment
+that is absent from `enabledEnvironments` creates or updates an `active: false` entry; it
+does not silently omit that desired inactive state. Deployment automation should validate
+its environment argument against its own approved environment list before invoking the
+reconciler. The JSON-file adapter is atomic but not locked and is intended for one pipeline
+writer at a time; live adapters must provide their own concurrency guarantees.
+
+The checked-in JSON Schema is an editor and integration aid for the structural contract.
+The command validator is authoritative: it also enforces cross-profile uniqueness,
+registered roles/bundles and the relationship between `defaultModel` and
+`modelAllowlist`, which JSON Schema alone does not express. Pipelines must run
+`chorus profiles validate`, not rely only on generic schema validation.
+
 The stable profile key is the reconciliation identity. Display names may change. Keys,
 display names, workspace namespaces and daemon directory keys must each be unique across
 the manifest; comparisons of names are case-insensitive. The default model must occur in

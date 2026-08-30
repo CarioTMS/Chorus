@@ -29,8 +29,16 @@ const PROFILE_FIELDS = new Set([
   "enabled",
 ]);
 
-const SECRET_KEY = /(api[-_]?key|authorization|credential|password|secret|token)/i;
 const IDENTIFIER = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+const RAW_DESIRED = Symbol("rawDesiredProfile");
+
+function isSecretKey(key) {
+  const words = String(key)
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/-/g, "_")
+    .toLowerCase();
+  return /(?:^|_)(?:api_key|authorization|credentials?|password|secret|access_token|refresh_token|id_token|token)$/.test(words);
+}
 
 function issue(path, message) {
   return { path, message };
@@ -76,7 +84,7 @@ export function validateProfileManifest(input, { catalog = DEFAULT_PROFILE_CATAL
 
   for (const field of Object.keys(input)) {
     if (!["apiVersion", "kind", "profiles"].includes(field)) {
-      errors.push(issue(field, SECRET_KEY.test(field) ? "secret fields are forbidden" : "is not supported"));
+      errors.push(issue(field, isSecretKey(field) ? "secret fields are forbidden" : "is not supported"));
     }
   }
   if (input.apiVersion !== PROFILE_API_VERSION) {
@@ -98,7 +106,7 @@ export function validateProfileManifest(input, { catalog = DEFAULT_PROFILE_CATAL
     }
     for (const field of Object.keys(profile)) {
       if (!PROFILE_FIELDS.has(field)) {
-        errors.push(issue(`${base}.${field}`, SECRET_KEY.test(field) ? "secret fields are forbidden" : "is not supported"));
+        errors.push(issue(`${base}.${field}`, isSecretKey(field) ? "secret fields are forbidden" : "is not supported"));
       }
     }
 
@@ -215,11 +223,16 @@ export function redactSecrets(value, seen = new WeakSet()) {
   if (value === null || typeof value !== "object") return value;
   if (seen.has(value)) return "[Circular]";
   seen.add(value);
-  if (Array.isArray(value)) return value.map((entry) => redactSecrets(entry, seen));
-  const out = {};
-  for (const [key, entry] of Object.entries(value)) {
-    out[key] = SECRET_KEY.test(key) ? "[REDACTED]" : redactSecrets(entry, seen);
+  let out;
+  if (Array.isArray(value)) {
+    out = value.map((entry) => redactSecrets(entry, seen));
+  } else {
+    out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = isSecretKey(key) ? "[REDACTED]" : redactSecrets(entry, seen);
+    }
   }
+  seen.delete(value);
   return out;
 }
 
@@ -228,7 +241,13 @@ function safeError(error) {
   return message
     .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
     .replace(/cho_[A-Za-z0-9_-]+/g, "[REDACTED]")
-    .replace(/(api[-_]?key|authorization|credential|password|secret|token)\s*[:=]\s*\S+/gi, "$1=[REDACTED]");
+    .replace(/\b(api[-_]?key|authorization|credentials?|password|client[-_]?secret|secret|access[-_]?token|refresh[-_]?token|id[-_]?token|token)\b\s*[:=]\s*\S+/gi, "$1=[REDACTED]");
+}
+
+function plannedChange(action, profile, desired) {
+  const item = change(action, profile, { desired: redactSecrets(desired) });
+  Object.defineProperty(item, RAW_DESIRED, { value: desired });
+  return item;
 }
 
 /** Plan every desired profile. Missing current profiles are never retired. */
@@ -267,9 +286,9 @@ export async function planProfileReconciliation(manifestInput, { environment, st
     if (duplicateCurrent.has(profile.key)) return change("error", profile, { error: "current state contains duplicate profile keys" });
     const desired = desiredForEnvironment(profile, environment);
     const existing = byKey.get(profile.key);
-    if (!existing) return change("create", profile, { desired: redactSecrets(desired) });
+    if (!existing) return plannedChange("create", profile, desired);
     if (equalManaged(existing, desired)) return change("noop", profile);
-    return change("update", profile, { desired: redactSecrets(desired) });
+    return plannedChange("update", profile, desired);
   });
 
   return { mode: "plan", environment, valid: true, errors: [], changes, summary: summarize(changes) };
@@ -286,10 +305,13 @@ export async function applyProfileReconciliation(manifestInput, options = {}) {
       continue;
     }
     try {
-      const desired = item.desired;
+      // Plans expose only redacted desired state. Apply uses the private raw value so
+      // future non-secret fields containing words such as "Tokens" cannot be corrupted
+      // into the literal string "[REDACTED]" on their way to the store.
+      const desired = item[RAW_DESIRED] ?? item.desired;
       if (item.action === "create") await options.store.create(desired, options.environment);
       else await options.store.update(item.key, desired, options.environment);
-      results.push({ ...item, applied: true });
+      results.push({ key: item.key, displayName: item.displayName, action: item.action, desired: item.desired, applied: true });
     } catch (error) {
       results.push(change("error", item, { error: safeError(error) }));
     }

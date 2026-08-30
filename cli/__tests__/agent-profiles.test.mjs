@@ -183,14 +183,30 @@ describe("apply", () => {
 
 describe("secret redaction", () => {
   it("redacts nested sensitive keys", () => {
-    expect(redactSecrets({ apiKey: "cho_x", nested: { accessToken: "jwt", okay: "visible" } })).toEqual({
+    expect(redactSecrets({ apiKey: "cho_x", nested: { accessToken: "jwt", maxOutputTokens: 4096, tokenBudget: 12, okay: "visible" } })).toEqual({
       apiKey: "[REDACTED]",
-      nested: { accessToken: "[REDACTED]", okay: "visible" },
+      nested: { accessToken: "[REDACTED]", maxOutputTokens: 4096, tokenBudget: 12, okay: "visible" },
     });
+  });
+
+  it("does not mistake a repeated non-cyclic reference for a cycle", () => {
+    const shared = { okay: "visible" };
+    expect(redactSecrets({ first: shared, second: shared })).toEqual({ first: shared, second: shared });
   });
 });
 
 describe("profiles command", () => {
+  it("shows root help on stdout with a successful exit", async () => {
+    let output = "";
+    const code = await runAgentProfiles(["--help"], {
+      stdout: { write: (text) => (output += text) },
+      stderr: { write: vi.fn() },
+    });
+
+    expect(code).toBe(0);
+    expect(output).toContain("chorus profiles validate");
+  });
+
   it("emits machine-readable validation output", async () => {
     let output = "";
     const code = await runAgentProfiles(["validate", "--manifest", "fixture.json"], {
