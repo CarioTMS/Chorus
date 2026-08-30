@@ -1,9 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   applyProfileReconciliation,
+  JsonFileProfileStore,
   planProfileReconciliation,
-  redactSecrets,
   validateProfileManifest,
 } from "../agent-profiles.mjs";
 import { runAgentProfiles } from "../agent-profiles-command.mjs";
@@ -36,7 +38,9 @@ class MemoryStore {
     this.failUpdate = failUpdate;
     this.list = vi.fn(async () => structuredClone(this.items));
     this.create = vi.fn(async (item) => {
-      if (this.failCreate.has(item.key)) throw new Error("authorization=Bearer-sensitive-token");
+      if (this.failCreate.has(item.key)) {
+        throw new Error("apiKey=cho_sensitive authorization=Bearer_private password=hunter2");
+      }
       this.items.push(structuredClone(item));
     });
     this.update = vi.fn(async (key, item) => {
@@ -87,12 +91,18 @@ describe("agent profile manifest", () => {
     expect(result.errors.some((error) => error.path.includes(path))).toBe(true);
   });
 
-  it("rejects secret and unknown fields without echoing their values", () => {
-    const input = manifest([{ ...profile(), apiKey: "cho_do-not-print", mystery: "also-private" }]);
+  it("rejects non-allowlisted credential fields without echoing their values", () => {
+    const input = manifest([{
+      ...profile(),
+      apiKey: "cho_do-not-print",
+      authorization: "Bearer private",
+      password: "also-private",
+    }]);
     const output = JSON.stringify(validateProfileManifest(input));
 
-    expect(output).toContain("secret fields are forbidden");
+    expect(output).toContain("is not supported");
     expect(output).not.toContain("cho_do-not-print");
+    expect(output).not.toContain("Bearer private");
     expect(output).not.toContain("also-private");
   });
 });
@@ -142,6 +152,20 @@ describe("apply", () => {
     expect(store.update).not.toHaveBeenCalled();
   });
 
+  it("passes validated desired values unchanged through plan and apply", async () => {
+    const store = new MemoryStore();
+    const result = await applyProfileReconciliation(manifest(), { environment: "test", store });
+    const desired = {
+      ...profile(),
+      environment: "test",
+      active: true,
+    };
+
+    expect(result.changes[0].desired).toEqual(desired);
+    expect(store.create).toHaveBeenCalledWith(desired, "test");
+    expect(store.items[0]).toEqual(desired);
+  });
+
   it("reports a partial profile failure and continues other profiles", async () => {
     const store = new MemoryStore([], { failCreate: new Set(["pm-1"]) });
     const input = manifest([
@@ -154,7 +178,9 @@ describe("apply", () => {
 
     expect(result.summary).toEqual({ create: 2, update: 0, noop: 0, error: 1 });
     expect(store.items.map((item) => item.key)).toEqual(["dev-1", "admin-1"]);
-    expect(JSON.stringify(result)).not.toContain("sensitive-token");
+    expect(JSON.stringify(result)).not.toContain("cho_sensitive");
+    expect(JSON.stringify(result)).not.toContain("Bearer_private");
+    expect(JSON.stringify(result)).not.toContain("hunter2");
     expect(result.changes.find((item) => item.key === "pm-1").error).toContain("[REDACTED]");
   });
 
@@ -181,17 +207,20 @@ describe("apply", () => {
   });
 });
 
-describe("secret redaction", () => {
-  it("redacts nested sensitive keys", () => {
-    expect(redactSecrets({ apiKey: "cho_x", nested: { accessToken: "jwt", maxOutputTokens: 4096, tokenBudget: 12, okay: "visible" } })).toEqual({
-      apiKey: "[REDACTED]",
-      nested: { accessToken: "[REDACTED]", maxOutputTokens: 4096, tokenBudget: 12, okay: "visible" },
-    });
-  });
+describe("JSON profile store", () => {
+  it("round-trips benign token-named properties unchanged", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "chorus-profiles-"));
+    try {
+      const store = new JsonFileProfileStore(join(directory, "state.json"));
+      const value = { ...profile(), environment: "test", active: true, maxOutputTokens: 4096, tokenBudget: 12 };
 
-  it("does not mistake a repeated non-cyclic reference for a cycle", () => {
-    const shared = { okay: "visible" };
-    expect(redactSecrets({ first: shared, second: shared })).toEqual({ first: shared, second: shared });
+      await store.create(value, "test");
+
+      expect(await store.list("test")).toEqual([value]);
+      expect(JSON.parse(await readFile(join(directory, "state.json"), "utf8")).environments.test).toEqual([value]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
 
